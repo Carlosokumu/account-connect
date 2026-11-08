@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 
 	"github.com/gorilla/websocket"
 )
@@ -16,7 +17,10 @@ const (
 	StreamBufferSize     = 500
 )
 
+var connectionIDCounter atomic.Uint64
+
 type AccountConnectClient struct {
+	ConnectionID  uint64
 	ID            string
 	Conn          *websocket.Conn
 	ProviderConns map[messages.Provider]adapters.ProvidersAdapter
@@ -28,6 +32,7 @@ type AccountConnectClient struct {
 
 func NewAccountConnectClient(id string, conn *websocket.Conn) *AccountConnectClient {
 	return &AccountConnectClient{
+		ConnectionID:  connectionIDCounter.Add(1),
 		ID:            id,
 		Conn:          conn,
 		Send:          make(chan []byte, ClientSendBufferSize),
