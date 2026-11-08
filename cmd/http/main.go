@@ -147,12 +147,10 @@ func startWsService(ctx context.Context, clientManager *managers.AccountConnectC
 				continue
 			}
 
-			if err := clientManager.ValidateClient(msg.TradeshareClientId); err != nil {
-				sendError(send, "client_validation_failed", err.Error())
-				continue
+			clientManager.IncomingClientMessages <- managers.ClientMessage{
+				Client:  client,
+				Payload: rawMsg,
 			}
-
-			clientManager.IncomingClientMessages <- rawMsg
 		}
 	})
 
