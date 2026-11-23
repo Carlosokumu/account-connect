@@ -18,14 +18,14 @@ import (
 
 type Router struct {
 	db            db.AccountConnectCache
-	Clients       map[string]*clients.AccountConnectClient
+	Clients       map[uint64]*clients.AccountConnectClient
 	assetProvider assetmeta.Provider
 }
 
 // NewRouter creates a new Router instance
 func NewRouter(accdb db.AccountConnectCache, assetProvider assetmeta.Provider) *Router {
 	return &Router{
-		Clients:       make(map[string]*clients.AccountConnectClient),
+		Clients:       make(map[uint64]*clients.AccountConnectClient),
 		db:            accdb,
 		assetProvider: assetProvider,
 	}
@@ -322,7 +322,7 @@ func (h *messageHandler) handleConnect(ctx context.Context, accountConnClient *c
 	if err != nil {
 		return err
 	}
-	h.router.Clients[h.client.ID] = accountConnClient
+	h.router.Clients[h.client.ConnectionID] = accountConnClient
 	return nil
 }
 
@@ -429,6 +429,7 @@ func (h *messageHandler) handleAlpacaConnect(
 func (h *messageHandler) handleClientDisconnect(ctx context.Context) error {
 	var disconnecterr error
 	client := h.client
+	defer delete(h.router.Clients, client.ConnectionID)
 
 	for _, platformadapter := range client.ProviderConns {
 		err := h.router.DisconnectPlatformConnection(ctx, platformadapter)
@@ -689,10 +690,10 @@ func (h *messageHandler) writeClientMessage(response messages.AccountConnectMsgR
 	return nil
 }
 
-func (h *messageHandler) getClient(msg messages.AccountConnectMsg) error {
-	_, ok := h.router.Clients[msg.TradeshareClientId]
+func (h *messageHandler) getClient(_ messages.AccountConnectMsg) error {
+	_, ok := h.router.Clients[h.client.ConnectionID]
 	if !ok {
-		return fmt.Errorf("failed to find client with id: %s registered by the router", h.client.ID)
+		return fmt.Errorf("failed to find client connection %d registered by the router", h.client.ConnectionID)
 	}
 	return nil
 }
