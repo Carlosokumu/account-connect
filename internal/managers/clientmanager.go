@@ -10,7 +10,6 @@ import (
 	"account-connect/router"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log"
 	"sync"
@@ -26,10 +25,15 @@ type clientContext struct {
 	cancel context.CancelFunc
 }
 
+type ClientMessage struct {
+	Client  *clients.AccountConnectClient
+	Payload []byte
+}
+
 type AccountConnectClientManager struct {
-	clients                map[string]*clients.AccountConnectClient
-	clientContexts         map[string]clientContext
-	IncomingClientMessages chan []byte
+	clients                map[string]map[uint64]*clients.AccountConnectClient
+	clientContexts         map[uint64]clientContext
+	IncomingClientMessages chan ClientMessage
 	Register               chan *clients.AccountConnectClient
 	Unregister             chan *clients.AccountConnectClient
 	msgRouter              *router.Router
@@ -41,9 +45,9 @@ func NewClientManager(accdb db.AccountConnectCache, assetProvider assetmeta.Prov
 	r := router.NewRouter(accdb, assetProvider)
 
 	return &AccountConnectClientManager{
-		clients:                make(map[string]*clients.AccountConnectClient),
-		clientContexts:         make(map[string]clientContext),
-		IncomingClientMessages: make(chan []byte),
+		clients:                make(map[string]map[uint64]*clients.AccountConnectClient),
+		clientContexts:         make(map[uint64]clientContext),
+		IncomingClientMessages: make(chan ClientMessage),
 		Register:               make(chan *clients.AccountConnectClient),
 		Unregister:             make(chan *clients.AccountConnectClient),
 		msgRouter:              r,
@@ -69,35 +73,39 @@ func (m *AccountConnectClientManager) StartClientManagement(ctx context.Context)
 		case <-mgrCtx.Done():
 			log.Printf("Canceling signal received from app level")
 			m.Lock()
-			for _, client := range m.clients {
-				disconnectMsg := messages.AccountConnectMsg{
-					AccountConnectMessageType: messages.TypeDisconnect,
-					Payload:                   nil,
-					TradeshareClientId:        client.ID,
+			for _, connections := range m.clients {
+				for _, client := range connections {
+					disconnectMsg := messages.AccountConnectMsg{
+						AccountConnectMessageType: messages.TypeDisconnect,
+						Payload:                   nil,
+					}
+					if clientCtx, ok := m.clientContexts[client.ConnectionID]; ok {
+						m.msgRouter.Route(clientCtx.ctx, client, disconnectMsg)
+						clientCtx.cancel()
+						delete(m.clientContexts, client.ConnectionID)
+					}
 				}
-				if clientCtx, ok := m.clientContexts[client.ID]; ok {
-					m.msgRouter.Route(clientCtx.ctx, client, disconnectMsg)
-					clientCtx.cancel()
-					delete(m.clientContexts, client.ID)
-				}
-				close(client.Send)
 			}
-			m.clients = make(map[string]*clients.AccountConnectClient)
+			m.clients = make(map[string]map[uint64]*clients.AccountConnectClient)
 			m.Unlock()
 			return
 		case client := <-m.Register:
 
 			m.Lock()
-			m.clients[client.ID] = client
+			if m.clients[client.ID] == nil {
+				m.clients[client.ID] = make(map[uint64]*clients.AccountConnectClient)
+			}
+			m.clients[client.ID][client.ConnectionID] = client
 			cctx, cancel := context.WithCancel(mgrCtx)
-			m.clientContexts[client.ID] = clientContext{ctx: cctx, cancel: cancel}
+			m.clientContexts[client.ConnectionID] = clientContext{ctx: cctx, cancel: cancel}
 			client.StreamMerger = streams.NewStreamMerger(cctx)
 			m.Unlock()
 			go m.handleClientMessages(cctx, client)
 
 		case client := <-m.Unregister:
 			m.Lock()
-			registeredClient, exists := m.clients[client.ID]
+			connections := m.clients[client.ID]
+			registeredClient, exists := connections[client.ConnectionID]
 			if !exists {
 				m.Unlock()
 				continue
@@ -111,35 +119,40 @@ func (m *AccountConnectClientManager) StartClientManagement(ctx context.Context)
 			disconnectMsg := messages.AccountConnectMsg{
 				AccountConnectMessageType: messages.TypeDisconnect,
 				Payload:                   nil,
-				TradeshareClientId:        client.ID,
 			}
-			if clientCtx, ok := m.clientContexts[client.ID]; ok {
+			if clientCtx, ok := m.clientContexts[client.ConnectionID]; ok {
 				m.msgRouter.Route(clientCtx.ctx, client, disconnectMsg)
 				clientCtx.cancel()
-				delete(m.clientContexts, client.ID)
+				delete(m.clientContexts, client.ConnectionID)
 			}
 
-			close(client.Send)
-			delete(m.clients, client.ID)
+			delete(connections, client.ConnectionID)
+			if len(connections) == 0 {
+				delete(m.clients, client.ID)
+			}
 			m.Unlock()
 
 			client.Conn.Close()
 
 		case incomingMsg := <-m.IncomingClientMessages:
 			var msg messages.AccountConnectMsg
-			if err := json.Unmarshal(incomingMsg, &msg); err != nil {
+			if err := json.Unmarshal(incomingMsg.Payload, &msg); err != nil {
 				log.Printf("Invalid account-connect message %v:", err)
 				continue
 			}
 			m.RLock()
-			client, exists := m.clients[msg.TradeshareClientId]
-			if !exists {
+			client := incomingMsg.Client
+			if client == nil || m.clients[client.ID][client.ConnectionID] != client {
 				m.RUnlock()
-				log.Printf("Client id: %s not found", msg.TradeshareClientId)
+				log.Printf("Client connection is no longer registered")
 				continue
 			}
+			clientCtx, exists := m.clientContexts[client.ConnectionID]
 			m.RUnlock()
-			err := m.msgRouter.Route(m.clientContexts[client.ID].ctx, client, msg)
+			if !exists {
+				continue
+			}
+			err := m.msgRouter.Route(clientCtx.ctx, client, msg)
 			if err != nil {
 				res := messageutils.CreateErrorResponse(client.ID, []byte(err.Error()))
 				res.RequestId = msg.RequestId
@@ -158,19 +171,6 @@ func (m *AccountConnectClientManager) StartClientManagement(ctx context.Context)
 			}
 		}
 	}
-}
-
-// ValidateClient will validate if the provided client id is registered by the ClientManager or  perform any other future checks on the client.
-func (m *AccountConnectClientManager) ValidateClient(clientId string) error {
-	m.RLock()
-	_, exists := m.clients[clientId]
-	m.RUnlock()
-
-	if !exists {
-		return errors.New("client is not yet registered by the client manager")
-	}
-
-	return nil
 }
 
 func (m *AccountConnectClientManager) handleClientMessages(ctx context.Context, client *clients.AccountConnectClient) {
