@@ -79,7 +79,6 @@ var accountIDCounter int64
 // AccountConnectMsg is a base message structure that incoming client messages are expected to have.
 type AccountConnectMsg struct {
 	AccountConnectMessageType MessageType     `json:"messagetype" validate:"required,messagetype_enum"`
-	TradeshareClientId        string          `json:"tradeshare_client_id" validate:"required"`
 	Provider                  Provider        `json:"provider" validate:"required"`
 	RequestId                 string          `json:"request_id" validate:"required"`
 	Payload                   json.RawMessage `json:"payload" validate:"required"`
