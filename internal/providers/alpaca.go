@@ -33,7 +33,7 @@ const (
 	alpacaDataBaseURL       = "https://data.alpaca.markets"
 	alpacaDefaultDepthLimit = 20
 	alpacaDefaultTickLimit  = 500
-	alpacaMaxTickLimit      = 1000 // same cap as Binance's maxTickLimit
+	alpacaMaxTickLimit      = 1000
 )
 
 var alpacaHTTPClient = &http.Client{Timeout: 10 * time.Second}
