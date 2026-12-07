@@ -1757,16 +1757,8 @@ func (t *CTrader) handleSymbolListResponse(ctx context.Context, clientMsgId stri
 		return t.sendSymbolListResponse(req.Ctx, syms)
 	}
 
-	// symInfoKey, symInfoReq, err := t.getSymbolListInformation(req.Ctx, acount_connect_messages.AccountConnectSymbolInfoPayload{
-	// 	SymbolId: symbolIds,
-	// 	Ctid:     r.CtidTraderAccountId,
-	// })
-	// if err != nil {
-	// 	return err
-	// }
 	go t.enrichDigitsAndSend(req.Ctx, r.CtidTraderAccountId, syms, symbolIds)
 
-	// go t.handleSymbolInfoForSymbolList(req.Ctx, syms, symInfoKey, symInfoReq)
 	return nil
 }
 
@@ -1832,47 +1824,6 @@ func (t *CTrader) enrichSymbolsWithAssetInfo(ctid int64, syms []acount_connect_m
 				DisplayName: quote.DisplayName,
 			}
 		}
-	}
-}
-
-func (t *CTrader) handleSymbolInfoForSymbolList(ctx context.Context, syms []acount_connect_messages.AccountConnectSymbol, key string, symReq *pendingRequest) {
-	waitCtx, cancel := context.WithTimeout(ctx, ctraderCallTimeout)
-	defer cancel()
-	payload, err := t.reqs.Await(waitCtx, key, symReq)
-	if err != nil {
-		log.Printf("failed to enrich symbol list: %v", err)
-		t.sendFailure(ctx, acount_connect_messages.TypeSymbolsList, err)
-		return
-	}
-
-	var symbolRes gen_messages.ProtoOASymbolByIdRes
-	if err := proto.Unmarshal(payload, &symbolRes); err != nil {
-		log.Printf("failed to unmarshal symbol info for enrichment: %v", err)
-		t.sendFailure(ctx, acount_connect_messages.TypeSymbolsList, err)
-		return
-	}
-
-	// index by symbol id for O(1) merge
-	details := make(map[int64]*gen_messages.ProtoOASymbol, len(symbolRes.Symbol))
-	for _, s := range symbolRes.Symbol {
-		if s.SymbolId != nil {
-			details[*s.SymbolId] = s
-		}
-	}
-
-	for i := range syms {
-		if syms[i].Ctrader == nil {
-			continue
-		}
-		d, ok := details[syms[i].Ctrader.SymbolId]
-		if !ok || d.Digits == nil {
-			continue
-		}
-		syms[i].Ctrader.Digits = d.Digits
-	}
-	if err := t.sendSymbolListResponse(ctx, syms); err != nil {
-		log.Printf("failed to send symbol list: %v", err)
-		t.sendFailure(ctx, acount_connect_messages.TypeSymbolsList, err)
 	}
 }
 
