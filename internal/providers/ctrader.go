@@ -1081,19 +1081,6 @@ func (t *CTrader) GetAccountTradingSymbols(ctx context.Context, accountId acount
 	return nil
 }
 
-// getSymbolListInformation requests full symbol details (digits etc.) for the
-// given ids.
-func (t *CTrader) getSymbolListInformation(ctx context.Context, opts acount_connect_messages.AccountConnectSymbolInfoPayload) (string, *pendingRequest, error) {
-	req := newCtraderPending(ctx)
-	key, err := t.send(common.REQ_SYMBOL_INFO, common.AccountSymbolInfo,
-		&gen_messages.ProtoOASymbolByIdReq{CtidTraderAccountId: opts.Ctid, SymbolId: opts.SymbolId},
-		req)
-	if err != nil {
-		return "", nil, fmt.Errorf("failed to send additional data request: %w", err)
-	}
-	return key, req, nil
-}
-
 // GetChartTrendBars will request trend bar series data as  requested by [trendbarsArgs]
 func (t *CTrader) GetChartTrendBars(ctx context.Context, trendbarsArgs acount_connect_messages.AccountConnectTrendBarsPayload) error {
 	ctid := (*int64)(&trendbarsArgs.AccountID)
