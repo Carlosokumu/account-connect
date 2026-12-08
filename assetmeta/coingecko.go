@@ -19,6 +19,7 @@ type coinGeckoCoin struct {
 }
 
 func fetchFromCoinGecko(ctx context.Context) (map[string]AssetInfo, error) {
+	var symbolIcon string
 	result := make(map[string]AssetInfo)
 
 	topCoins, err := fetchTopCoinsByMarketCap(ctx)
@@ -30,7 +31,7 @@ func fetchFromCoinGecko(ctx context.Context) (map[string]AssetInfo, error) {
 			if symbol == "" {
 				continue
 			}
-			result[symbol] = AssetInfo{Symbol: symbol, FullName: c.Name}
+			result[symbol] = AssetInfo{Symbol: symbol, FullName: c.Name, Icon: c.CoinIcon}
 		}
 	}
 
@@ -58,18 +59,20 @@ func fetchFromCoinGecko(ctx context.Context) (map[string]AssetInfo, error) {
 		if symbol == "" {
 			continue
 		}
-		if _, exists := result[symbol]; exists {
+		if s, exists := result[symbol]; exists {
+			symbolIcon = s.Icon
 			continue
 		}
-		result[symbol] = AssetInfo{Symbol: symbol, FullName: c.Name}
+		result[symbol] = AssetInfo{Symbol: symbol, FullName: c.Name, Icon: symbolIcon}
 	}
 
 	return result, nil
 }
 
 type coinGeckoMarketCoin struct {
-	Symbol string `json:"symbol"`
-	Name   string `json:"name"`
+	Symbol   string `json:"symbol"`
+	Name     string `json:"name"`
+	CoinIcon string `json:"image"`
 }
 
 func fetchTopCoinsByMarketCap(ctx context.Context) ([]coinGeckoMarketCoin, error) {
@@ -92,4 +95,5 @@ func fetchTopCoinsByMarketCap(ctx context.Context) ([]coinGeckoMarketCoin, error
 		return nil, err
 	}
 	return coins, nil
+
 }
