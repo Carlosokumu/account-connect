@@ -387,7 +387,7 @@ func (h *messageHandler) handleCtraderConnect(
 		ClientSecret: ctraderMsg.ClientSecret,
 		AccessToken:  ctraderMsg.AccessToken,
 	}
-	adapter := providers.NewCtraderAdapter(h.router.db, accountConnClient, &cfg)
+	adapter := providers.NewCtraderAdapter(h.router.db, accountConnClient, &cfg, h.router.assetProvider)
 	if err := adapter.EstablishConnection(ctx, config.PlatformConfigs{
 		Ctrader: config.CtraderConfig{
 			ClientId:     ctraderMsg.ClientId,
