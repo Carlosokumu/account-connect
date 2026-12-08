@@ -1,6 +1,7 @@
 package providers
 
 import (
+	"account-connect/assetmeta"
 	"account-connect/common"
 	"account-connect/config"
 	gen_messages "account-connect/gen"
@@ -135,12 +136,14 @@ type CTrader struct {
 }
 
 type CtraderAdapter struct {
-	ctrader CTrader
+	ctrader       CTrader
+	assetProvider assetmeta.Provider
 }
 
-func NewCtraderAdapter(accdb accdb.AccountConnectCache, accountConnClient *clients.AccountConnectClient, ctraderconfig *config.CtraderConfig) *CtraderAdapter {
+func NewCtraderAdapter(accdb accdb.AccountConnectCache, accountConnClient *clients.AccountConnectClient, ctraderconfig *config.CtraderConfig, assetProvider assetmeta.Provider) *CtraderAdapter {
 	return &CtraderAdapter{
-		ctrader: *NewCTrader(accdb, accountConnClient, ctraderconfig),
+		ctrader:       *NewCTrader(accdb, accountConnClient, ctraderconfig),
+		assetProvider: assetProvider,
 	}
 }
 

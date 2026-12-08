@@ -1438,9 +1438,11 @@ func (b *BinanceAdapter) enrichSymbolsWithAssetInfo(syms []messages.AccountConne
 
 		if info, ok := b.assetProvider.GetAssetInfo(bs.BaseAsset); ok {
 			bs.BaseAssetFullName = info.FullName
+			bs.BaseAssetSymbolIcon = info.Icon
 		}
 		if info, ok := b.assetProvider.GetAssetInfo(bs.QuoteAsset); ok {
 			bs.QuoteAssetFullName = info.FullName
+			bs.QuoteAssetSymbolIcon = info.Icon
 		}
 
 		switch {
