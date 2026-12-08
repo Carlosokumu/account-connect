@@ -357,6 +357,8 @@ type BinanceSymbolInfo struct {
 	QuoteAssetFullName     string   `json:"quote_asset_fullname,omitempty"`
 	BaseAssetFullName      string   `json:"base_asset_fullname,omitempty"`
 	AssetClass             string   `json:"asset_class,omitempty"`
+	BaseAssetSymbolIcon    string   `json:"base_asset_symbol_icon,omitempty"`
+	QuoteAssetSymbolIcon   string   `json:"quote_asset_symbol_icon,omitempty"`
 }
 
 type AlpacaSymbolInfo struct {
