@@ -41,8 +41,8 @@ type AccountConnectClientManager struct {
 }
 
 // NewClientManager creates a new client manager instance
-func NewClientManager(accdb db.AccountConnectCache, assetProvider assetmeta.Provider) *AccountConnectClientManager {
-	r := router.NewRouter(accdb, assetProvider)
+func NewClientManager(accdb db.AccountConnectCache, assetProvider assetmeta.Provider, profileProvider *assetmeta.ProfileProvider, iconResolver *assetmeta.IconResolver) *AccountConnectClientManager {
+	r := router.NewRouter(accdb, assetProvider, profileProvider, iconResolver)
 
 	return &AccountConnectClientManager{
 		clients:                make(map[string]map[uint64]*clients.AccountConnectClient),

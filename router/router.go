@@ -17,17 +17,21 @@ import (
 )
 
 type Router struct {
-	db            db.AccountConnectCache
-	Clients       map[uint64]*clients.AccountConnectClient
-	assetProvider assetmeta.Provider
+	db              db.AccountConnectCache
+	Clients         map[uint64]*clients.AccountConnectClient
+	assetProvider   assetmeta.Provider
+	profileProvider *assetmeta.ProfileProvider
+	iconResolver    *assetmeta.IconResolver
 }
 
 // NewRouter creates a new Router instance
-func NewRouter(accdb db.AccountConnectCache, assetProvider assetmeta.Provider) *Router {
+func NewRouter(accdb db.AccountConnectCache, assetProvider assetmeta.Provider, profileProvider *assetmeta.ProfileProvider, iconResolver *assetmeta.IconResolver) *Router {
 	return &Router{
-		Clients:       make(map[uint64]*clients.AccountConnectClient),
-		db:            accdb,
-		assetProvider: assetProvider,
+		Clients:         make(map[uint64]*clients.AccountConnectClient),
+		db:              accdb,
+		assetProvider:   assetProvider,
+		profileProvider: profileProvider,
+		iconResolver:    iconResolver,
 	}
 }
 
@@ -387,7 +391,7 @@ func (h *messageHandler) handleCtraderConnect(
 		ClientSecret: ctraderMsg.ClientSecret,
 		AccessToken:  ctraderMsg.AccessToken,
 	}
-	adapter := providers.NewCtraderAdapter(h.router.db, accountConnClient, &cfg, h.router.assetProvider)
+	adapter := providers.NewCtraderAdapter(h.router.db, accountConnClient, &cfg, h.router.assetProvider, h.router.iconResolver)
 	if err := adapter.EstablishConnection(ctx, config.PlatformConfigs{
 		Ctrader: config.CtraderConfig{
 			ClientId:     ctraderMsg.ClientId,
@@ -412,7 +416,7 @@ func (h *messageHandler) handleAlpacaConnect(
 		return nil, fmt.Errorf("invalid alpaca payload: %w", err)
 	}
 
-	adapter := providers.NewAlpacaAdapter(accountConnClient, h.router.assetProvider)
+	adapter := providers.NewAlpacaAdapter(accountConnClient, h.router.assetProvider, h.router.profileProvider)
 	if err := adapter.EstablishConnection(ctx, config.PlatformConfigs{
 		Alpaca: config.AlpacaConfig{
 			ApiKey:    alpacaMsg.APIKey,
