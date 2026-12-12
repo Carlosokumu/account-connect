@@ -238,12 +238,41 @@ func main() {
 		os.Exit(1)
 	}
 
-	assetProvider, err := assetmeta.NewMemoryProvider(context.Background(), accCache)
+	assetProvider, err := assetmeta.NewMemoryProvider(ctx, accCache, config.FinnhubApiKey)
 	if err != nil {
 		log.Fatalf("failed to initialize asset metadata: %v", err)
 	}
 
-	clientManager := managers.NewClientManager(accCache, assetProvider)
+	profileProvider, err := assetmeta.NewProfileProvider(accCache, config.FinnhubApiKey, 1,
+		func(s string) bool {
+			_, ok := assetProvider.GetEquityInfo(s)
+			return ok
+		})
+	if err != nil {
+		log.Printf("company profiles disabled: %v", err)
+		profileProvider = nil
+	}
+
+	if profileProvider != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			profileProvider.RunWarmer(ctx)
+		}()
+
+		var toWarm []string
+		for _, s := range assetProvider.EquitySymbols() {
+			if assetmeta.WantsProfile(s) {
+				toWarm = append(toWarm, s)
+			}
+		}
+		n := profileProvider.Warm(false, toWarm...)
+		log.Printf("assetmeta: queued %d/%d equity profiles for background warming", n, len(toWarm))
+	}
+
+	iconResolver := assetmeta.NewIconResolver(assetProvider, profileProvider)
+
+	clientManager := managers.NewClientManager(accCache, assetProvider, profileProvider, iconResolver)
 
 	wg.Add(1)
 	go func() {
