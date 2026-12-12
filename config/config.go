@@ -14,6 +14,7 @@ var (
 	CtraderEndpoint     string
 	CtraderLivePort     int32
 	CtraderLiveEndpoint string
+	FinnhubApiKey       string
 )
 
 type Config struct {
@@ -27,6 +28,9 @@ type Config struct {
 		AccountConnectServer struct {
 			Port int32 `yaml:"port"`
 		} `yaml:"account-connect-server"`
+		Finnhub struct {
+			ApiKey string `yaml:"api_key"`
+		} `yaml:"finnhub"`
 	} `yaml:"servers"`
 }
 
@@ -60,6 +64,7 @@ func LoadConfigs() error {
 
 	CtraderLivePort = cfg.Servers.Ctrader.LivePort
 	CtraderLiveEndpoint = cfg.Servers.Ctrader.LiveEndpoint
+	FinnhubApiKey = cfg.Servers.Finnhub.ApiKey
 
 	return nil
 }

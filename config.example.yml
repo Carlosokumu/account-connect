@@ -6,3 +6,5 @@ servers:
     live_port: 5035
   account-connect-server:
     port: 8080
+  finnhub:
+    api_key: "abc123"
