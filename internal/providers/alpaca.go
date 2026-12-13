@@ -138,6 +138,7 @@ type AlpacaAdapter struct {
 	profileProvider *assetmeta.ProfileProvider
 	apiKey          string
 	secretKey       string
+	environment     bool
 
 	streamMu           sync.Mutex
 	stocksStreamClient *stream.StocksClient
@@ -178,6 +179,7 @@ func (a *AlpacaAdapter) EstablishConnection(ctx context.Context, cfg config.Plat
 	baseURL := alpacaLiveBaseURL
 	if cfg.Alpaca.Paper {
 		baseURL = alpacaPaperBaseURL
+		a.environment = false
 	}
 
 	a.apiKey = cfg.Alpaca.ApiKey
@@ -204,54 +206,46 @@ func (a *AlpacaAdapter) EstablishConnection(ctx context.Context, cfg config.Plat
 	a.account = acct
 	a.accountID = newAlpacaAccountID(acct.ID)
 
-	info := buildAlpacaAccountInfo(a.accountID, acct)
-
-	res := messages.AccountConnectAccountInfoRes{
-		Alpaca: &info,
-	}
-	resB, err := json.Marshal(res)
-	if err != nil {
-		return err
-	}
-
-	msg := messageutils.CreateSuccessResponse(ctx, messages.TypeConnect, messages.Alpaca, a.AccountConnClient.ID, resB)
-	msgB, err := json.Marshal(msg)
-	if err != nil {
-		return err
-	}
-	a.AccountConnClient.Send <- msgB
-	return nil
+	return a.sendAccountInfo(ctx, messages.TypeConnect, acct)
 }
 
-func buildAlpacaAccountInfo(id messages.AccountID, acct *alpaca.Account) messages.AlpacaAccountInfo {
-	return messages.AlpacaAccountInfo{
-		AccountID:        int64(id),
-		Status:           string(acct.Status),
-		Currency:         acct.Currency,
-		Cash:             acct.Cash.String(),
-		Equity:           acct.Equity.String(),
-		BuyingPower:      acct.BuyingPower.String(),
-		PatternDayTrader: acct.PatternDayTrader,
-		TradingBlocked:   acct.TradingBlocked,
+func (a *AlpacaAdapter) buildAccountInfo(acct *alpaca.Account) messages.AccountInfo {
+	return messages.AccountInfo{
+		AccountID:   int64(a.accountID),
+		Broker:      string(messages.Alpaca),
+		Balance:     acct.Cash.String(),
+		Currency:    acct.Currency,
+		Leverage:    messages.LeverageRatio(acct.Multiplier.InexactFloat64()),
+		Environment: a.environment,
 	}
 }
 
-func (a *AlpacaAdapter) GetAccountInfo(ctx context.Context, payload messages.AccountConnectAccountInfoPayload) error {
-	if a.client == nil || a.account == nil {
-		return fmt.Errorf("alpaca account not connected")
-	}
-	info := buildAlpacaAccountInfo(a.accountID, a.account)
-	infoB, err := json.Marshal(info)
+func (a *AlpacaAdapter) sendAccountInfo(ctx context.Context, msgType messages.MessageType, acct *alpaca.Account) error {
+	resB, err := json.Marshal(messages.AccountConnectAccountInfoRes{
+		AccountInfo: []messages.AccountInfo{a.buildAccountInfo(acct)},
+	})
 	if err != nil {
 		return fmt.Errorf("failed to marshal alpaca account info: %w", err)
 	}
-	msg := messageutils.CreateSuccessResponse(ctx, messages.TypeAccountInfo, messages.Alpaca, a.AccountConnClient.ID, infoB)
+
+	msg := messageutils.CreateSuccessResponse(ctx, msgType, messages.Alpaca, a.AccountConnClient.ID, resB)
 	msgB, err := json.Marshal(msg)
 	if err != nil {
 		return err
 	}
 	a.AccountConnClient.Send <- msgB
 	return nil
+}
+
+func (a *AlpacaAdapter) GetAccountInfo(ctx context.Context, payload messages.AccountConnectAccountInfoPayload) error {
+	if a.client == nil {
+		return fmt.Errorf("alpaca account not connected")
+	}
+	acct, err := a.client.GetAccount()
+	if err != nil {
+		return fmt.Errorf("failed to fetch alpaca account: %w", err)
+	}
+	return a.sendAccountInfo(ctx, messages.TypeAccountInfo, acct)
 }
 
 func (a *AlpacaAdapter) AuthorizeAccount(ctx context.Context, payload messages.AccountConnectAuthorizeTradingAccountPayload) error {

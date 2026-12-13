@@ -102,6 +102,7 @@ type CTrader struct {
 	accDb             accdb.AccountConnectCache
 	AccountConnClient *clients.AccountConnectClient
 	AccessToken       string
+	accountCurrencies map[int64]string
 	PlatformConn      *websocket.Conn
 	handlers          map[uint32]MessageHandler
 	authCompleted     chan bool
@@ -157,6 +158,7 @@ func NewCTrader(accdb accdb.AccountConnectCache, accountConnClient *clients.Acco
 		accDb:              accdb,
 		AccountConnClient:  accountConnClient,
 		AccessToken:        ctraderconfig.AccessToken,
+		accountCurrencies:  make(map[int64]string),
 		handlers:           make(map[uint32]MessageHandler),
 		authCompleted:      make(chan bool, 1),
 		reqs:               reqtrack.NewTracker[ctraderReqMeta](),
@@ -1416,34 +1418,28 @@ func (t *CTrader) handleAccountListResponse(ctx context.Context, clientMsgId str
 	t.accountEnvMu.Unlock()
 
 	tradingAccounts := make(
-		[]acount_connect_messages.AccountConnectCtraderTradingAccount,
+		[]acount_connect_messages.AccountInfo,
 		0,
 		len(accounts),
 	)
 
 	for _, account := range accounts {
+		t.accountCurrencies[account.AccountID] = account.DepositCurrency
 		tradingAccounts = append(
 			tradingAccounts,
-			acount_connect_messages.AccountConnectCtraderTradingAccount{
-				BrokerName:        account.BrokerName,
-				DepositCurrency:   account.DepositCurrency,
-				Balance:           account.Balance,
-				Leverage:          account.Leverage,
-				LeverageInCents:   account.LeverageInCents,
-				MoneyDigits:       account.MoneyDigits,
-				TraderAccountType: account.TraderAccountType,
-				AccountId:         &account.AccountID,
-				Live:              account.Live,
+			acount_connect_messages.AccountInfo{
+				AccountID:   account.AccountID,
+				Broker:      account.BrokerName,
+				Balance:     strconv.FormatInt(account.Balance, 10),
+				Currency:    account.DepositCurrency,
+				Leverage:    acount_connect_messages.LeverageRatio(float64(account.LeverageInCents)),
+				Environment: account.Live,
 			},
 		)
 	}
 
-	tradingaccountsres := acount_connect_messages.AccountConnectTradingAccountRes{
-		CtTradingAccounts: tradingAccounts,
-	}
-
 	res := acount_connect_messages.AccountConnectAccountInfoRes{
-		CtraderAccounts: &tradingaccountsres,
+		AccountInfo: tradingAccounts,
 	}
 
 	resB, err := json.Marshal(res)
@@ -1540,11 +1536,29 @@ func (t *CTrader) handleTraderInfoResponse(ctx context.Context, clientMsgId stri
 	if err := proto.Unmarshal(payload, &r); err != nil {
 		return fmt.Errorf("failed to unmarshal trader info response: %w", err)
 	}
-	traderInfo := mappers.ProtoOATraderToaccountConnectTrader(&r)
+	trader := mappers.ProtoOATraderToaccountConnectTrader(&r)
+
+	ctid := r.GetCtidTraderAccountId()
+
+	t.accountEnvMu.Lock()
+	live := t.accountEnvs[ctid]
+	broker := t.accountBrokers[ctid]
+	currency := t.accountCurrencies[ctid]
+	t.accountEnvMu.Unlock()
 
 	res := acount_connect_messages.AccountConnectAccountInfoRes{
-		CtraderAccount: &traderInfo,
+		AccountInfo: []acount_connect_messages.AccountInfo{
+			ctraderAccountInfo(
+				ctid,
+				int64(trader.Balance),
+				float64(trader.LeverageInCents),
+				broker,
+				currency,
+				live,
+			),
+		},
 	}
+
 	resB, err := json.Marshal(res)
 	if err != nil {
 		return err
@@ -1562,6 +1576,17 @@ func (t *CTrader) handleTraderInfoResponse(ctx context.Context, clientMsgId stri
 	}
 	t.AccountConnClient.Send <- msgB
 	return nil
+}
+
+func ctraderAccountInfo(id, balance int64, leverageInCents float64, broker, currency string, live bool) acount_connect_messages.AccountInfo {
+	return acount_connect_messages.AccountInfo{
+		AccountID:   id,
+		Broker:      broker,
+		Balance:     strconv.FormatInt(balance, 10),
+		Currency:    currency,
+		Leverage:    acount_connect_messages.LeverageRatio(leverageInCents),
+		Environment: live,
+	}
 }
 
 func (t *CTrader) handleTrendBarsResponse(ctx context.Context, clientMsgId string, payload []byte) error {

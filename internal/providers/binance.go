@@ -26,6 +26,7 @@ import (
 	"github.com/adshao/go-binance/v2/delivery"
 	"github.com/adshao/go-binance/v2/futures"
 	"github.com/gorilla/websocket"
+	"github.com/shopspring/decimal"
 )
 
 var validBinanceIntervals = map[string]bool{
@@ -172,7 +173,8 @@ type Naccount struct {
 	futuresClient  *futures.Client
 	deliveryClient *delivery.Client
 
-	info any
+	info        any
+	environment bool
 }
 
 // AccountRegistry owns the lifetime of allocated account IDs.
@@ -229,6 +231,86 @@ type ConnectResult struct {
 	Errors   map[messages.BinanceAccountType]error
 }
 
+var binanceAccountTypes = []messages.BinanceAccountType{
+	messages.BinanceAccountTypeSpot,
+	messages.BinanceAccountTypeMargin,
+	messages.BinanceAccountTypeFutures,
+	messages.BinanceAccountTypeDelivery,
+}
+
+func (a *Naccount) fetch(ctx context.Context) (any, error) {
+	switch a.accountType {
+	case messages.BinanceAccountTypeSpot:
+		return a.spotClient.NewGetAccountService().Do(ctx)
+	case messages.BinanceAccountTypeMargin:
+		return a.spotClient.NewGetMarginAccountService().Do(ctx)
+	case messages.BinanceAccountTypeFutures:
+		return a.futuresClient.NewGetAccountService().Do(ctx)
+	case messages.BinanceAccountTypeDelivery:
+		return a.deliveryClient.NewGetAccountService().Do(ctx)
+	}
+	return nil, fmt.Errorf("unsupported account type: %s", a.accountType)
+}
+
+func (a *Naccount) accountInfos(raw any) ([]messages.AccountInfo, error) {
+	var out []messages.AccountInfo
+	add := func(balance, currency string, leverage float64) {
+		out = append(out, messages.AccountInfo{
+			AccountID:   int64(a.id),
+			AccountType: string(a.accountType),
+			Broker:      string(messages.Binance),
+			Balance:     balance,
+			Currency:    currency,
+			Leverage:    messages.LeverageRatio(leverage),
+			Environment: a.environment,
+		})
+	}
+
+	switch acct := raw.(type) {
+	case *binance.Account:
+		for _, b := range acct.Balances {
+			free, err := decimal.NewFromString(b.Free)
+			if err != nil {
+				return nil, fmt.Errorf("parse free balance for %s: %w", b.Asset, err)
+			}
+			locked, err := decimal.NewFromString(b.Locked)
+			if err != nil {
+				return nil, fmt.Errorf("parse locked balance for %s: %w", b.Asset, err)
+			}
+			if total := free.Add(locked); !total.IsZero() {
+				add(total.String(), b.Asset, 1)
+			}
+		}
+		if len(out) == 0 { // an empty account should still be listed
+			add("0", "USDT", 1)
+		}
+
+	case *binance.MarginAccount:
+		add(acct.TotalNetAssetOfBTC, "BTC", 0)
+
+	case *futures.Account:
+		add(acct.TotalWalletBalance, "USDT", 0)
+
+	case *delivery.Account:
+		for _, asset := range acct.Assets {
+			balance, err := decimal.NewFromString(asset.WalletBalance)
+			if err != nil {
+				return nil, fmt.Errorf("parse wallet balance for %s: %w", asset.Asset, err)
+			}
+			if !balance.IsZero() {
+				add(asset.WalletBalance, asset.Asset, 0)
+			}
+		}
+		if len(out) == 0 {
+			add("0", "BTC", 0)
+		}
+
+	default:
+		return nil, fmt.Errorf("unexpected account info type %T", raw)
+	}
+	return out, nil
+}
+
 func (b *BinanceConnection) Connect(ctx context.Context, registry *AccountRegistry, cfg config.BinanceConfig) (*ConnectResult, error) {
 	var (
 		wg sync.WaitGroup
@@ -242,6 +324,11 @@ func (b *BinanceConnection) Connect(ctx context.Context, registry *AccountRegist
 	binance.UseDemo = cfg.Paper
 	futures.UseDemo = cfg.Paper
 	delivery.UseDemo = cfg.Paper
+
+	live := true
+	if cfg.Paper {
+		live = false
+	}
 
 	result := &ConnectResult{
 		Accounts: make(map[messages.BinanceAccountType]messages.AccountID),
@@ -275,6 +362,7 @@ func (b *BinanceConnection) Connect(ctx context.Context, registry *AccountRegist
 				accountType: messages.BinanceAccountTypeSpot,
 				spotClient:  spotClient,
 				info:        spotAcct,
+				environment: live,
 			})
 			record(messages.BinanceAccountTypeSpot, id, nil)
 		}
@@ -291,6 +379,7 @@ func (b *BinanceConnection) Connect(ctx context.Context, registry *AccountRegist
 				accountType: messages.BinanceAccountTypeMargin,
 				spotClient:  spotClient,
 				info:        marginAcct,
+				environment: live,
 			})
 			record(messages.BinanceAccountTypeMargin, id, nil)
 		}
@@ -310,6 +399,7 @@ func (b *BinanceConnection) Connect(ctx context.Context, registry *AccountRegist
 			id:            id,
 			accountType:   messages.BinanceAccountTypeFutures,
 			futuresClient: client,
+			environment:   live,
 			info:          futuresAcct,
 		})
 		record(messages.BinanceAccountTypeFutures, id, nil)
@@ -331,6 +421,7 @@ func (b *BinanceConnection) Connect(ctx context.Context, registry *AccountRegist
 			accountType:    messages.BinanceAccountTypeDelivery,
 			deliveryClient: client,
 			info:           deliveryAcct,
+			environment:    live,
 		})
 		record(messages.BinanceAccountTypeDelivery, id, nil)
 	}()
@@ -673,29 +764,12 @@ type BinanceAdapter struct {
 	doneChans         map[string]chan struct{}
 }
 
-func (b *BinanceAdapter) EstablishConnection(ctx context.Context, cfg config.PlatformConfigs) error {
-	registry := NewAccountRegistry()
-
-	result, err := b.binanceConn.Connect(ctx, registry, cfg.Binance)
-	if err != nil {
-		return err
-	}
-	b.registry = registry
-
-	info, err := b.buildAccountInfo(result)
-	if err != nil {
-		return fmt.Errorf("connected but failed to build account info: %w", err)
-	}
-
-	res := messages.AccountConnectAccountInfoRes{
-		Binance: &info,
-	}
+func (b *BinanceAdapter) sendAccountInfo(ctx context.Context, msgType messages.MessageType, res messages.AccountConnectAccountInfoRes) error {
 	resB, err := json.Marshal(res)
 	if err != nil {
-		return err
+		return fmt.Errorf("failed to marshal binance account info: %w", err)
 	}
-
-	msg := messageutils.CreateSuccessResponse(ctx, messages.TypeConnect, messages.Binance, b.AccountConnClient.ID, resB)
+	msg := messageutils.CreateSuccessResponse(ctx, msgType, messages.Binance, b.AccountConnClient.ID, resB)
 	msgB, err := json.Marshal(msg)
 	if err != nil {
 		return err
@@ -704,206 +778,37 @@ func (b *BinanceAdapter) EstablishConnection(ctx context.Context, cfg config.Pla
 	return nil
 }
 
-// buildAccountInfo constructs the unified account-info shape from every
-// account type that successfully connected, using the registry entries
-// allocated by Connect.
-func (b *BinanceAdapter) buildAccountInfo(result *ConnectResult) (messages.AccountConnectBinanceAccountInfo, error) {
-	info := messages.AccountConnectBinanceAccountInfo{
-		Accounts: make(map[messages.BinanceAccountType]messages.AccountConnectBinanceAccount),
-		Errors:   make(map[messages.BinanceAccountType]string),
+func (b *BinanceAdapter) EstablishConnection(ctx context.Context, cfg config.PlatformConfigs) error {
+	registry := NewAccountRegistry()
+	result, err := b.binanceConn.Connect(ctx, registry, cfg.Binance)
+	if err != nil {
+		return err
 	}
+	b.registry = registry
 
-	for accountType, connID := range result.Accounts {
-		conn, err := b.registry.Get(connID)
+	res := messages.AccountConnectAccountInfoRes{
+		Errors: make(map[messages.BinanceAccountType]string),
+	}
+	for _, t := range binanceAccountTypes {
+		if connErr, ok := result.Errors[t]; ok {
+			res.Errors[t] = connErr.Error()
+			continue
+		}
+		id, ok := result.Accounts[t]
+		if !ok {
+			continue
+		}
+		acct, err := registry.Get(id)
 		if err != nil {
-			return info, err
+			return err
 		}
-
-		entry := messages.AccountConnectBinanceAccount{
-			AccountID: int64(conn.id),
-		}
-
-		switch accountType {
-		case messages.BinanceAccountTypeSpot:
-			acct, ok := conn.info.(*binance.Account)
-			if !ok || acct == nil {
-				return info, fmt.Errorf("no cached spot account info")
-			}
-			entry.Spot = buildSpotInfo(acct)
-
-		case messages.BinanceAccountTypeMargin:
-			acct, ok := conn.info.(*binance.MarginAccount)
-			if !ok || acct == nil {
-				return info, fmt.Errorf("no cached margin account info")
-			}
-			entry.Margin = buildMarginInfo(acct)
-
-		case messages.BinanceAccountTypeFutures:
-			acct, ok := conn.info.(*futures.Account)
-			if !ok || acct == nil {
-				return info, fmt.Errorf("no cached futures account info")
-			}
-			entry.Futures = buildFuturesInfo(acct)
-
-		case messages.BinanceAccountTypeDelivery:
-			acct, ok := conn.info.(*delivery.Account)
-			if !ok || acct == nil {
-				return info, fmt.Errorf("no cached delivery account info")
-			}
-			entry.Delivery = buildDeliveryInfo(acct)
-
-		default:
-			return info, fmt.Errorf("unsupported account type for account info: %s", accountType)
-		}
-
-		info.Accounts[accountType] = entry
-	}
-
-	for accountType, err := range result.Errors {
-		info.Errors[accountType] = err.Error()
-	}
-
-	return info, nil
-}
-
-func buildSpotInfo(acct *binance.Account) *messages.AccountConnectBinanceSpotInfo {
-	var balances []messages.AccountConnectBinanceBalance
-	for _, bal := range acct.Balances {
-		free, err := strconv.ParseFloat(bal.Free, 64)
+		infos, err := acct.accountInfos(acct.info)
 		if err != nil {
-			log.Printf("failed to parse free balance for %s: %v", bal.Asset, err)
-			continue
+			return err
 		}
-		locked, err := strconv.ParseFloat(bal.Locked, 64)
-		if err != nil {
-			log.Printf("failed to parse locked balance for %s: %v", bal.Asset, err)
-			continue
-		}
-		if free == 0 && locked == 0 {
-			continue
-		}
-		balances = append(balances, messages.AccountConnectBinanceBalance{
-			Asset:  bal.Asset,
-			Free:   bal.Free,
-			Locked: bal.Locked,
-		})
+		res.AccountInfo = append(res.AccountInfo, infos...)
 	}
-	return &messages.AccountConnectBinanceSpotInfo{
-		CanTrade:        acct.CanTrade,
-		CanWithdraw:     acct.CanWithdraw,
-		CanDeposit:      acct.CanDeposit,
-		MakerCommission: acct.MakerCommission,
-		TakerCommission: acct.TakerCommission,
-		Balances:        balances,
-	}
-}
-
-func buildMarginInfo(acct *binance.MarginAccount) *messages.AccountConnectBinanceMarginInfo {
-	var assets []messages.AccountConnectBinanceMarginAsset
-	for _, a := range acct.UserAssets {
-		free, err := strconv.ParseFloat(a.Free, 64)
-		if err != nil {
-			log.Printf("failed to parse free margin balance for %s: %v", a.Asset, err)
-			continue
-		}
-		locked, err := strconv.ParseFloat(a.Locked, 64)
-		if err != nil {
-			log.Printf("failed to parse locked margin balance for %s: %v", a.Asset, err)
-			continue
-		}
-		borrowed, _ := strconv.ParseFloat(a.Borrowed, 64) // borrowed/interest can legitimately be "0", no need to skip on parse-zero
-		if free == 0 && locked == 0 && borrowed == 0 {
-			continue
-		}
-		assets = append(assets, messages.AccountConnectBinanceMarginAsset{
-			Asset:    a.Asset,
-			Free:     a.Free,
-			Locked:   a.Locked,
-			Borrowed: a.Borrowed,
-			Interest: a.Interest,
-			NetAsset: a.NetAsset,
-		})
-	}
-	return &messages.AccountConnectBinanceMarginInfo{
-		BorrowEnabled:     acct.BorrowEnabled,
-		TradeEnabled:      acct.TradeEnabled,
-		TransferEnabled:   acct.TransferOutEnabled,
-		MarginLevel:       acct.MarginLevel,
-		TotalAssetBTC:     acct.TotalAssetOfBTC,
-		TotalLiabilityBTC: acct.TotalLiabilityOfBTC,
-		TotalNetAssetBTC:  acct.TotalNetAssetOfBTC,
-		Assets:            assets,
-	}
-}
-
-func buildFuturesInfo(acct *futures.Account) *messages.AccountConnectBinanceFuturesInfo {
-	var assets []messages.AccountConnectBinanceFuturesAsset
-	for _, a := range acct.Assets {
-		balance, err := strconv.ParseFloat(a.WalletBalance, 64)
-		if err != nil {
-			log.Printf("failed to parse wallet balance for %s: %v", a.Asset, err)
-			continue
-		}
-		if balance == 0 {
-			continue
-		}
-		assets = append(assets, messages.AccountConnectBinanceFuturesAsset{
-			Asset:            a.Asset,
-			WalletBalance:    a.WalletBalance,
-			UnrealizedProfit: a.UnrealizedProfit,
-			MarginBalance:    a.MarginBalance,
-			AvailableBalance: a.AvailableBalance,
-		})
-	}
-	var positions []messages.AccountConnectBinanceFuturesPosition
-	for _, p := range acct.Positions {
-		amt, err := strconv.ParseFloat(p.PositionAmt, 64)
-		if err != nil {
-			log.Printf("failed to parse position amount for %s: %v", p.Symbol, err)
-			continue
-		}
-		if amt == 0 {
-			continue
-		}
-		positions = append(positions, messages.AccountConnectBinanceFuturesPosition{
-			Symbol:           p.Symbol,
-			PositionAmt:      p.PositionAmt,
-			EntryPrice:       p.EntryPrice,
-			UnrealizedProfit: p.UnrealizedProfit,
-			PositionSide:     string(p.PositionSide),
-		})
-	}
-	return &messages.AccountConnectBinanceFuturesInfo{
-		CanTrade:              acct.CanTrade,
-		TotalWalletBalance:    acct.TotalWalletBalance,
-		TotalUnrealizedProfit: acct.TotalUnrealizedProfit,
-		TotalMarginBalance:    acct.TotalMarginBalance,
-		// Assets:                acct.Assets,
-		// Positions:             acct.Positions,
-	}
-}
-
-func buildDeliveryInfo(acct *delivery.Account) *messages.AccountConnectBinanceDeliveryInfo {
-	var assets []messages.AccountConnectBinanceDeliveryAsset
-	for _, a := range acct.Assets {
-		balance, err := strconv.ParseFloat(a.WalletBalance, 64)
-		if err != nil {
-			log.Printf("failed to parse delivery wallet balance for %s: %v", a.Asset, err)
-			continue
-		}
-		if balance == 0 {
-			continue
-		}
-		assets = append(assets, messages.AccountConnectBinanceDeliveryAsset{
-			Asset:            a.Asset,
-			WalletBalance:    a.WalletBalance,
-			AvailableBalance: a.AvailableBalance,
-		})
-	}
-	return &messages.AccountConnectBinanceDeliveryInfo{
-		CanTrade: acct.CanTrade,
-		// Assets:   assets,
-	}
+	return b.sendAccountInfo(ctx, messages.TypeConnect, res)
 }
 
 func NewBinanceAdapter(accountConnClient *clients.AccountConnectClient, cache persistence.AccountConnectCache, assetProvider assetmeta.Provider) *BinanceAdapter {
@@ -1142,81 +1047,34 @@ func streamAggTradePages[T any](
 }
 
 func (b *BinanceAdapter) GetAccountInfo(ctx context.Context, payload messages.AccountConnectAccountInfoPayload) error {
-	var info messages.AccountConnectBinanceAccountInfo
-	var err error
+	if b.registry == nil {
+		return fmt.Errorf("binance account not connected")
+	}
 
+	var accounts []*Naccount
 	if payload.AccountID != nil {
-		info, err = b.buildAccountInfoForID(*payload.AccountID)
-	} else {
-		info, err = b.buildAccountInfoFromRegistry()
-	}
-	if err != nil {
-		return err
-	}
-
-	infoB, err := json.Marshal(info)
-	if err != nil {
-		return fmt.Errorf("failed to marshal binance account info: %w", err)
-	}
-	msg := messageutils.CreateSuccessResponse(ctx, messages.TypeAccountInfo, messages.Binance, b.AccountConnClient.ID, infoB)
-	msgB, err := json.Marshal(msg)
-	if err != nil {
-		return err
-	}
-	b.AccountConnClient.Send <- msgB
-	return nil
-}
-
-// buildAccountInfoFromRegistry builds info for every currently connected account.
-func (b *BinanceAdapter) buildAccountInfoFromRegistry() (messages.AccountConnectBinanceAccountInfo, error) {
-	info := messages.AccountConnectBinanceAccountInfo{
-		Accounts: make(map[messages.BinanceAccountType]messages.AccountConnectBinanceAccount),
-	}
-	for _, acct := range b.registry.All() {
-		entry, err := buildAccountEntry(acct)
+		acct, err := b.registry.Get(*payload.AccountID)
 		if err != nil {
-			return info, err
+			return err
 		}
-		info.Accounts[acct.accountType] = entry
-	}
-	return info, nil
-}
-
-// buildAccountInfoForID builds info for a single account, identified by id.
-func (b *BinanceAdapter) buildAccountInfoForID(id messages.AccountID) (messages.AccountConnectBinanceAccountInfo, error) {
-	acct, err := b.registry.Get(id)
-	if err != nil {
-		return messages.AccountConnectBinanceAccountInfo{}, err
-	}
-	entry, err := buildAccountEntry(acct)
-	if err != nil {
-		return messages.AccountConnectBinanceAccountInfo{}, err
-	}
-	return messages.AccountConnectBinanceAccountInfo{
-		Accounts: map[messages.BinanceAccountType]messages.AccountConnectBinanceAccount{
-			acct.accountType: entry,
-		},
-	}, nil
-}
-
-// buildAccountEntry converts a single registry account into its response shape.
-func buildAccountEntry(acct *Naccount) (messages.AccountConnectBinanceAccount, error) {
-	entry := messages.AccountConnectBinanceAccount{AccountID: int64(acct.id)}
-
-	switch acct.accountType {
-	case messages.BinanceAccountTypeSpot:
-		entry.Spot = buildSpotInfo(acct.info.(*binance.Account))
-	case messages.BinanceAccountTypeMargin:
-		entry.Margin = buildMarginInfo(acct.info.(*binance.MarginAccount))
-	case messages.BinanceAccountTypeFutures:
-		entry.Futures = buildFuturesInfo(acct.info.(*futures.Account))
-	case messages.BinanceAccountTypeDelivery:
-		entry.Delivery = buildDeliveryInfo(acct.info.(*delivery.Account))
-	default:
-		return entry, fmt.Errorf("unsupported account type for account info: %s", acct.accountType)
+		accounts = []*Naccount{acct}
+	} else {
+		accounts = b.registry.All()
 	}
 
-	return entry, nil
+	var res messages.AccountConnectAccountInfoRes
+	for _, acct := range accounts {
+		raw, err := acct.fetch(ctx)
+		if err != nil {
+			return fmt.Errorf("failed to fetch binance %s account: %w", acct.accountType, err)
+		}
+		infos, err := acct.accountInfos(raw)
+		if err != nil {
+			return err
+		}
+		res.AccountInfo = append(res.AccountInfo, infos...)
+	}
+	return b.sendAccountInfo(ctx, messages.TypeAccountInfo, res)
 }
 
 func (b *BinanceAdapter) GetSymbolTrendBars(ctx context.Context, trendbarsArgs messages.AccountConnectTrendBarsPayload) error {
