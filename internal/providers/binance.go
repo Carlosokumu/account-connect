@@ -1357,6 +1357,7 @@ func (b *BinanceAdapter) GetBinanceTradingSymbols(ctx context.Context, id messag
 	for i := range syms {
 		syms[i].MarketDataProvider = string(messages.Binance)
 		syms[i].MarketDataSource = source
+		syms[i].MarketType = source
 	}
 
 	return syms, nil

@@ -1775,6 +1775,7 @@ func (t *CTrader) stampMarketData(ctid *int64, syms []acount_connect_messages.Ac
 	for i := range syms {
 		syms[i].MarketDataProvider = string(acount_connect_messages.Ctrader)
 		syms[i].MarketDataSource = source
+		syms[i].MarketType = "spot"
 	}
 }
 

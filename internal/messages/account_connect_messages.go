@@ -322,6 +322,7 @@ type AccountConnectSymbol struct {
 	SymbolAbbreviation string `json:"symbol_abbreviation"`
 	MarketDataSource   string `json:"market_data_source,omitempty"`
 	MarketDataProvider string `json:"market_data_provider,omitempty"`
+	MarketType         string `json:"market_type,omitempty"`
 
 	Ctrader *CtraderSymbolInfo `json:"ctrader,omitempty"`
 	Binance *BinanceSymbolInfo `json:"binance,omitempty"`

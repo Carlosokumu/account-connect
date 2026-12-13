@@ -381,6 +381,7 @@ func (a *AlpacaAdapter) GetTradingSymbols(ctx context.Context, payload messages.
 			SymbolName:         asset.Name,
 			SymbolAbbreviation: asset.Symbol,
 			MarketDataProvider: string(messages.Alpaca),
+			MarketType:         "spot",
 			Alpaca:             alp,
 		}
 
