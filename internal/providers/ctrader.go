@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -107,6 +108,7 @@ type CTrader struct {
 	readyForAccount   bool
 	reqs              *reqtrack.Tracker[ctraderReqMeta]
 	mutex             sync.Mutex
+	accountBrokers    map[int64]string
 
 	candleBuilders     map[int64][]*candleBuilder
 	symbolDigits       map[int64]int32
@@ -133,6 +135,7 @@ type CTrader struct {
 	symbolMu           sync.Mutex
 	assetsByCtid       map[int64]map[int64]*AssetInfo // ctid -> assetId -> AssetInfo
 	assetInfoMu        sync.Mutex
+	iconResolver       *assetmeta.IconResolver
 }
 
 type CtraderAdapter struct {
@@ -140,11 +143,13 @@ type CtraderAdapter struct {
 	assetProvider assetmeta.Provider
 }
 
-func NewCtraderAdapter(accdb accdb.AccountConnectCache, accountConnClient *clients.AccountConnectClient, ctraderconfig *config.CtraderConfig, assetProvider assetmeta.Provider) *CtraderAdapter {
-	return &CtraderAdapter{
+func NewCtraderAdapter(accdb accdb.AccountConnectCache, accountConnClient *clients.AccountConnectClient, ctraderconfig *config.CtraderConfig, assetProvider assetmeta.Provider, iconResolver *assetmeta.IconResolver) *CtraderAdapter {
+	cta := &CtraderAdapter{
 		ctrader:       *NewCTrader(accdb, accountConnClient, ctraderconfig),
 		assetProvider: assetProvider,
 	}
+	cta.ctrader.iconResolver = iconResolver
+	return cta
 }
 
 func NewCTrader(accdb accdb.AccountConnectCache, accountConnClient *clients.AccountConnectClient, ctraderconfig *config.CtraderConfig) *CTrader {
@@ -166,6 +171,7 @@ func NewCTrader(accdb accdb.AccountConnectCache, accountConnClient *clients.Acco
 		symbolAccounts:     make(map[int64]map[int64]struct{}),
 		symbolNameToId:     make(map[int64]map[string]int64),
 		assetsByCtid:       make(map[int64]map[int64]*AssetInfo),
+		accountBrokers:     make(map[int64]string),
 	}
 }
 
@@ -1405,6 +1411,7 @@ func (t *CTrader) handleAccountListResponse(ctx context.Context, clientMsgId str
 	t.accountEnvMu.Lock()
 	for _, acc := range accounts {
 		t.accountEnvs[acc.AccountID] = acc.Live
+		t.accountBrokers[acc.AccountID] = acc.BrokerName
 	}
 	t.accountEnvMu.Unlock()
 
@@ -1732,9 +1739,14 @@ func (t *CTrader) handleSymbolListResponse(ctx context.Context, clientMsgId stri
 		}
 	}
 
+	syms = dropJunkSymbols(syms)
+
 	if r.CtidTraderAccountId != nil {
 		t.enrichSymbolsWithAssetInfo(*r.CtidTraderAccountId, syms)
 	}
+
+	t.enrichSymbolsWithIcons(syms)
+	t.stampMarketData(r.CtidTraderAccountId, syms)
 
 	symbolIds := make([]int64, 0, len(syms))
 	for _, s := range syms {
@@ -1743,6 +1755,7 @@ func (t *CTrader) handleSymbolListResponse(ctx context.Context, clientMsgId stri
 		}
 		symbolIds = append(symbolIds, s.Ctrader.SymbolId)
 	}
+
 	if len(symbolIds) == 0 {
 		return t.sendSymbolListResponse(req.Ctx, syms)
 	}
@@ -1750,6 +1763,19 @@ func (t *CTrader) handleSymbolListResponse(ctx context.Context, clientMsgId stri
 	go t.enrichDigitsAndSend(req.Ctx, r.CtidTraderAccountId, syms, symbolIds)
 
 	return nil
+}
+
+func (t *CTrader) stampMarketData(ctid *int64, syms []acount_connect_messages.AccountConnectSymbol) {
+	source := ""
+	if ctid != nil {
+		t.accountEnvMu.Lock()
+		source = t.accountBrokers[*ctid]
+		t.accountEnvMu.Unlock()
+	}
+	for i := range syms {
+		syms[i].MarketDataProvider = string(acount_connect_messages.Ctrader)
+		syms[i].MarketDataSource = source
+	}
 }
 
 func (t *CTrader) enrichDigitsAndSend(ctx context.Context, ctid *int64, syms []acount_connect_messages.AccountConnectSymbol, ids []int64) {
@@ -1815,6 +1841,36 @@ func (t *CTrader) enrichSymbolsWithAssetInfo(ctid int64, syms []acount_connect_m
 			}
 		}
 	}
+}
+
+func (t *CTrader) enrichSymbolsWithIcons(syms []acount_connect_messages.AccountConnectSymbol) {
+	if t.iconResolver == nil {
+		return
+	}
+	for i := range syms {
+		c := syms[i].Ctrader
+		if c == nil {
+			continue
+		}
+		icons := t.iconResolver.ForCTrader(syms[i].SymbolAbbreviation, c.AssetClass)
+		c.LogoURL = icons.LogoURL
+		c.BaseAssetSymbolIcon = icons.BaseIcon
+		c.QuoteAssetSymbolIcon = icons.QuoteIcon
+	}
+}
+
+func dropJunkSymbols(syms []acount_connect_messages.AccountConnectSymbol) []acount_connect_messages.AccountConnectSymbol {
+	out := syms[:0]
+	for _, s := range syms {
+		if c := s.Ctrader; c != nil {
+			if strings.EqualFold(c.AssetClass, "test") ||
+				strings.HasPrefix(strings.ToLower(c.SymbolCategory), "delisted") {
+				continue
+			}
+		}
+		out = append(out, s)
+	}
+	return out
 }
 
 func (t *CTrader) sendSymbolListResponse(ctx context.Context, syms []acount_connect_messages.AccountConnectSymbol) error {
