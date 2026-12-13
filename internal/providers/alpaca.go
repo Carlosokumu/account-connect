@@ -34,9 +34,15 @@ const (
 	alpacaDefaultDepthLimit = 20
 	alpacaDefaultTickLimit  = 500
 	alpacaMaxTickLimit      = 1000
+	alpacaStocksFeed        = "iex"
+	alpacaCryptoFeed        = "us"
 )
 
-var alpacaHTTPClient = &http.Client{Timeout: 10 * time.Second}
+var fiatNames = map[string]string{
+	"USD": "US Dollar", "EUR": "Euro", "GBP": "British Pound",
+}
+
+var alpacaHTTPClient = &http.Client{Timeout: 45 * time.Second}
 
 type alpacaBBOSub struct {
 	strm chan []byte
@@ -124,13 +130,14 @@ type alpacaTickSub struct {
 type AlpacaAdapter struct {
 	AccountConnClient *clients.AccountConnectClient
 
-	client        *alpaca.Client
-	marketClient  *marketdata.Client
-	accountID     messages.AccountID
-	account       *alpaca.Account
-	assetProvider assetmeta.Provider
-	apiKey        string
-	secretKey     string
+	client          *alpaca.Client
+	marketClient    *marketdata.Client
+	accountID       messages.AccountID
+	account         *alpaca.Account
+	assetProvider   assetmeta.Provider
+	profileProvider *assetmeta.ProfileProvider
+	apiKey          string
+	secretKey       string
 
 	streamMu           sync.Mutex
 	stocksStreamClient *stream.StocksClient
@@ -147,10 +154,11 @@ type AlpacaAdapter struct {
 	tickSubs map[string]*alpacaTickSub
 }
 
-func NewAlpacaAdapter(accountConnClient *clients.AccountConnectClient, assetProvider assetmeta.Provider) *AlpacaAdapter {
+func NewAlpacaAdapter(accountConnClient *clients.AccountConnectClient, assetProvider assetmeta.Provider, profileProvider *assetmeta.ProfileProvider) *AlpacaAdapter {
 	return &AlpacaAdapter{
 		AccountConnClient: accountConnClient,
 		assetProvider:     assetProvider,
+		profileProvider:   profileProvider,
 	}
 }
 
@@ -176,9 +184,10 @@ func (a *AlpacaAdapter) EstablishConnection(ctx context.Context, cfg config.Plat
 	a.secretKey = cfg.Alpaca.SecretKey
 
 	client := alpaca.NewClient(alpaca.ClientOpts{
-		APIKey:    cfg.Alpaca.ApiKey,
-		APISecret: cfg.Alpaca.SecretKey,
-		BaseURL:   baseURL,
+		APIKey:     cfg.Alpaca.ApiKey,
+		APISecret:  cfg.Alpaca.SecretKey,
+		HTTPClient: alpacaHTTPClient,
+		BaseURL:    baseURL,
 	})
 
 	a.marketClient = marketdata.NewClient(marketdata.ClientOpts{
@@ -353,14 +362,14 @@ func (a *AlpacaAdapter) GetTradingSymbols(ctx context.Context, payload messages.
 	}
 
 	syms := make([]messages.AccountConnectSymbol, 0, len(assets))
+	var toWarm []string
+
 	for _, asset := range assets {
 		if !asset.Tradable {
 			continue
 		}
 
 		alp := &messages.AlpacaSymbolInfo{
-			Symbol:       asset.Symbol,
-			Name:         asset.Name,
 			Exchange:     asset.Exchange,
 			Tradable:     asset.Tradable,
 			Marginable:   asset.Marginable,
@@ -369,30 +378,37 @@ func (a *AlpacaAdapter) GetTradingSymbols(ctx context.Context, payload messages.
 		}
 
 		sym := messages.AccountConnectSymbol{
-			SymbolName: asset.Symbol,
-			Alpaca:     alp,
+			SymbolName:         asset.Name,
+			SymbolAbbreviation: asset.Symbol,
+			MarketDataProvider: string(messages.Alpaca),
+			Alpaca:             alp,
 		}
 
 		switch asset.Class {
 		case "us_equity":
 			alp.AssetClass = messages.AssetClassEquity
+			sym.MarketDataSource = alpacaStocksFeed
+			if a.profileProvider != nil {
+				if prof, ok := a.profileProvider.GetCachedProfile(asset.Symbol); ok {
+					alp.LogoURL = prof.LogoURL()
+
+				} else if assetmeta.WantsProfile(asset.Symbol) {
+					toWarm = append(toWarm, asset.Symbol)
+				}
+			}
 
 		case "crypto":
 			alp.AssetClass = messages.AssetClassCrypto
-			base, quote, ok := strings.Cut(asset.Symbol, "/")
-			if ok {
+			sym.MarketDataSource = alpacaCryptoFeed
+			if base, quote, ok := strings.Cut(asset.Symbol, "/"); ok {
 				alp.BaseAsset = base
 				alp.QuoteAsset = quote
 
-				var baseName, quoteName string
 				if info, ok := a.assetProvider.GetAssetInfo(base); ok {
-					baseName = info.FullName
+					alp.BaseAssetSymbolIcon = info.Icon
 				}
 				if info, ok := a.assetProvider.GetAssetInfo(quote); ok {
-					quoteName = info.FullName
-				}
-				if baseName != "" && quoteName != "" {
-					sym.SymbolName = fmt.Sprintf("%s / %s", baseName, quoteName)
+					alp.QuoteAssetSymbolIcon = info.Icon
 				}
 			}
 
@@ -418,6 +434,16 @@ func (a *AlpacaAdapter) GetTradingSymbols(ctx context.Context, payload messages.
 	}
 	a.AccountConnClient.Send <- msgB
 	return nil
+}
+
+func (a *AlpacaAdapter) assetName(sym string) string {
+	if n, ok := fiatNames[sym]; ok {
+		return n
+	}
+	if info, ok := a.assetProvider.GetAssetInfo(sym); ok {
+		return info.FullName
+	}
+	return ""
 }
 
 func (a *AlpacaAdapter) SubscribeOHLC(ctx context.Context, payload messages.AccountConnectCandlestickStreamPayload) error {
@@ -1166,7 +1192,7 @@ func (a *AlpacaAdapter) ensureCryptoStreamClient() error {
 	for _, option := range a.streamLifecycleOptions(streamCtx, "alpaca.crypto") {
 		options = append(options, option)
 	}
-	client := stream.NewCryptoClient("us", options...)
+	client := stream.NewCryptoClient(alpacaCryptoFeed, options...)
 	if err := client.Connect(streamCtx); err != nil {
 		cancel()
 		return fmt.Errorf("failed to connect alpaca crypto stream: %w", err)
@@ -1188,7 +1214,7 @@ func (a *AlpacaAdapter) ensureStocksStreamClient() error {
 	for _, option := range a.streamLifecycleOptions(streamCtx, "alpaca.stocks") {
 		options = append(options, option)
 	}
-	client := stream.NewStocksClient("iex", options...)
+	client := stream.NewStocksClient(alpacaStocksFeed, options...)
 	if err := client.Connect(streamCtx); err != nil {
 		cancel()
 		return fmt.Errorf("failed to connect alpaca stocks stream: %w", err)
