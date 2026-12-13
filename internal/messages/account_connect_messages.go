@@ -320,6 +320,8 @@ type AccountConnectDeal struct {
 type AccountConnectSymbol struct {
 	SymbolName         string `json:"symbol_name"` // universal — every platform has *a* name
 	SymbolAbbreviation string `json:"symbol_abbreviation"`
+	MarketDataSource   string `json:"market_data_source,omitempty"`
+	MarketDataProvider string `json:"market_data_provider,omitempty"`
 
 	Ctrader *CtraderSymbolInfo `json:"ctrader,omitempty"`
 	Binance *BinanceSymbolInfo `json:"binance,omitempty"`
@@ -338,6 +340,10 @@ type CtraderSymbolInfo struct {
 	SymbolName   string `json:"-"`
 	BaseAssetId  int64  `json:"-"`
 	QuoteAssetId int64  `json:"-"`
+
+	LogoURL              string `json:"logo_url,omitempty"`
+	BaseAssetSymbolIcon  string `json:"base_asset_symbol_icon,omitempty"`
+	QuoteAssetSymbolIcon string `json:"quote_asset_symbol_icon,omitempty"`
 }
 
 type CtraderAsset struct {
@@ -362,8 +368,6 @@ type BinanceSymbolInfo struct {
 }
 
 type AlpacaSymbolInfo struct {
-	Symbol       string `json:"symbol"`
-	Name         string `json:"name,omitempty"`
 	Exchange     string `json:"exchange"`
 	AssetClass   string `json:"asset_class"`
 	Tradable     bool   `json:"tradable"`
@@ -371,8 +375,11 @@ type AlpacaSymbolInfo struct {
 	Shortable    bool   `json:"shortable,omitempty"`
 	Fractionable bool   `json:"fractionable,omitempty"`
 
-	BaseAsset  string `json:"base_asset,omitempty"`
-	QuoteAsset string `json:"quote_asset,omitempty"`
+	BaseAsset            string `json:"base_asset,omitempty"`
+	QuoteAsset           string `json:"quote_asset,omitempty"`
+	LogoURL              string `json:"logo_url,omitempty"`
+	BaseAssetSymbolIcon  string `json:"base_asset_symbol_icon,omitempty"`
+	QuoteAssetSymbolIcon string `json:"quote_asset_symbol_icon,omitempty"`
 }
 
 type AccountConnectSymbolRes struct {
