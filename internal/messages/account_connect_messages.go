@@ -2,6 +2,7 @@ package messages
 
 import (
 	"encoding/json"
+	"strconv"
 
 	"github.com/adshao/go-binance/v2/futures"
 )
@@ -124,10 +125,18 @@ type AlpacaConnectPayload struct {
 }
 
 type AccountConnectAccountInfoRes struct {
-	CtraderAccounts *AccountConnectTradingAccountRes  `json:"ctrader_accounts,omitempty"`
-	CtraderAccount  *AccountConnectCtraderAccountInfo `json:"ctrader_account,omitempty"`
-	Binance         *AccountConnectBinanceAccountInfo `json:"binance,omitempty"`
-	Alpaca          *AlpacaAccountInfo                `json:"account_info,omitempty"`
+	AccountInfo []AccountInfo                 `json:"account_info,omitempty"`
+	Errors      map[BinanceAccountType]string `json:"errors,omitempty"`
+}
+
+type AccountInfo struct {
+	AccountType string `json:"account_type,omitempty"`
+	AccountID   int64  `json:"account_id"`
+	Broker      string `json:"broker"`
+	Balance     string `json:"balance"`
+	Currency    string `json:"currency"`
+	Leverage    string `json:"leverage,omitempty"`
+	Environment bool   `json:"live"`
 }
 
 type AccountConnectCtraderAccountInfo struct {
@@ -682,4 +691,11 @@ type AccountConnectBinanceDeliveryPosition struct {
 	EntryPrice       string `json:"entry_price"`
 	UnrealizedProfit string `json:"unrealized_profit"`
 	PositionSide     string `json:"position_side"`
+}
+
+func LeverageRatio(x float64) string {
+	if x <= 0 {
+		return ""
+	}
+	return "1:" + strconv.FormatFloat(x, 'f', -1, 64)
 }
