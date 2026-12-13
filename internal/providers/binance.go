@@ -1353,8 +1353,25 @@ func (b *BinanceAdapter) GetBinanceTradingSymbols(ctx context.Context, id messag
 	}
 
 	b.enrichSymbolsWithAssetInfo(syms)
+	source := binanceMarketSource(acct.accountType)
+	for i := range syms {
+		syms[i].MarketDataProvider = string(messages.Binance)
+		syms[i].MarketDataSource = source
+	}
 
 	return syms, nil
+}
+
+func binanceMarketSource(t messages.BinanceAccountType) string {
+	switch t {
+	case messages.BinanceAccountTypeSpot, messages.BinanceAccountTypeMargin:
+		return "spot"
+	case messages.BinanceAccountTypeFutures:
+		return "futures"
+	case messages.BinanceAccountTypeDelivery:
+		return "delivery"
+	}
+	return ""
 }
 
 // enrichSymbolsWithAssetInfo attaches full asset names (e.g. "Bitcoin" for
