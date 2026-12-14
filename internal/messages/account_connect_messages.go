@@ -125,7 +125,7 @@ type AlpacaConnectPayload struct {
 }
 
 type AccountConnectAccountInfoRes struct {
-	AccountInfo []AccountInfo                 `json:"account_info,omitempty"`
+	AccountInfo []AccountInfo                 `json:"accounts,omitempty"`
 	Errors      map[BinanceAccountType]string `json:"errors,omitempty"`
 }
 
