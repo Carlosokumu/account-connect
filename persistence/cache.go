@@ -7,7 +7,7 @@ import (
 
 var ErrCacheExpired = fmt.Errorf("cache entry expired")
 
-// TradeCache defines the persistence contract for symbol and trade caching.
+// AccountConnectCache defines the persistence contract for symbol and trade caching.
 // Any backing store (bbolt, Redis, Postgres, in-memory) implements this interface,
 type AccountConnectCache interface {
 	PutSymbols(accountType string, symbols []byte) error
